@@ -61,11 +61,15 @@ bash tests/test.sh    # GYMFLOW_ROOT=/app GYMFLOW_CASES_DIR=/tests/cases GYMFLOW
 
 ```
 bash solution/solve.sh
-# or, from a clone of this repository:
+# or, from a clone of this repository (run from the repository root: the
+# paths in reference.patch are relative to the repository root):
 git apply --directory=environment/app solution/reference.patch
 cp tests/cases/*.dart environment/app/test/_verify/
 cd environment/app && flutter test
 ```
+
+Inside the image `/app` is not a git worktree, so `solution/solve.sh` can
+`cd /app && git apply solution/reference.patch` directly.
 
 ## Environment
 
