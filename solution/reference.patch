@@ -1,0 +1,331 @@
+diff --git a/lib/src/services/attendance_stats.dart b/lib/src/services/attendance_stats.dart
+index ddfb12b..c6c132e 100644
+--- a/lib/src/services/attendance_stats.dart
++++ b/lib/src/services/attendance_stats.dart
+@@ -1,14 +1,18 @@
+ import '../models/check_in.dart';
++import 'streak_calculator.dart';
+ 
+ /// Read-only statistics over attendance records.
+ ///
+-/// Feature work extends this service; [total], [byClass] and [latest] keep
+-/// their baseline meaning.
++/// [total], [byClass] and [latest] keep their baseline meaning. Streak
++/// computation is delegated to [StreakCalculator] so the rules live in one
++/// place.
+ class AttendanceStats {
+   const AttendanceStats(this.items);
+ 
+   final List<CheckIn> items;
+ 
++  static const _streakCalculator = StreakCalculator();
++
+   /// Number of records.
+   int get total => items.length;
+ 
+@@ -35,30 +39,10 @@ class AttendanceStats {
+     return best;
+   }
+ 
+-  /// The Monday 00:00 of the week containing [date].
+-  static DateTime _weekStart(DateTime date) {
+-    final day = DateTime(date.year, date.month, date.day);
+-    return day.subtract(Duration(days: day.weekday - DateTime.monday));
+-  }
+-
+   /// Number of consecutive weeks, ending with the week of [referenceDate]
+   /// (default: today), that contain at least one check-in.
+-  int currentWeekStreak({DateTime? referenceDate}) {
+-    if (items.isEmpty) {
+-      return 0;
+-    }
+-    final activeWeeks = <DateTime>{};
+-    for (final item in items) {
+-      activeWeeks.add(_weekStart(item.date));
+-    }
+-    var cursor = _weekStart(referenceDate ?? DateTime.now());
+-    var streak = 0;
+-    while (activeWeeks.contains(cursor)) {
+-      streak += 1;
+-      cursor = cursor.subtract(const Duration(days: 7));
+-    }
+-    return streak;
+-  }
++  int currentWeekStreak({DateTime? referenceDate}) =>
++      _streakCalculator.currentWeekStreak(items, referenceDate: referenceDate);
+ 
+   /// Records whose tag equals [tag] exactly (when given) and whose calendar
+   /// day lies between [from] and [to] inclusive (both optional), preserving
+diff --git a/lib/src/services/streak_calculator.dart b/lib/src/services/streak_calculator.dart
+new file mode 100644
+index 0000000..8a05dea
+--- /dev/null
++++ b/lib/src/services/streak_calculator.dart
+@@ -0,0 +1,28 @@
++import '../models/check_in.dart';
++
++/// Counts consecutive active weeks (Monday-based) over check-in records.
++class StreakCalculator {
++  const StreakCalculator();
++
++  /// The Monday 00:00 of the week containing [date].
++  static DateTime weekStart(DateTime date) {
++    final day = DateTime(date.year, date.month, date.day);
++    return day.subtract(Duration(days: day.weekday - DateTime.monday));
++  }
++
++  /// Number of consecutive weeks, ending with the week of [referenceDate]
++  /// (default: today), that contain at least one check-in.
++  int currentWeekStreak(List<CheckIn> items, {DateTime? referenceDate}) {
++    if (items.isEmpty) {
++      return 0;
++    }
++    final activeWeeks = <DateTime>{for (final item in items) weekStart(item.date)};
++    var cursor = weekStart(referenceDate ?? DateTime.now());
++    var streak = 0;
++    while (activeWeeks.contains(cursor)) {
++      streak += 1;
++      cursor = cursor.subtract(const Duration(days: 7));
++    }
++    return streak;
++  }
++}
+diff --git a/lib/src/state/app_state.dart b/lib/src/state/app_state.dart
+index 4784450..ba3cf03 100644
+--- a/lib/src/state/app_state.dart
++++ b/lib/src/state/app_state.dart
+@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
+ 
+ import '../data/check_in_repository.dart';
+ import '../models/check_in.dart';
++import '../services/attendance_stats.dart';
++import '../tag_catalog.dart';
+ 
+ /// Application state shared by the screens.
+ class AppState extends ChangeNotifier {
+@@ -9,6 +11,8 @@ class AppState extends ChangeNotifier {
+ 
+   final CheckInRepository _repository;
+ 
++  String _filterTag = kAllTag;
++
+   List<CheckIn> get checkIns => _repository.all();
+ 
+   int get count => checkIns.length;
+@@ -16,6 +20,24 @@ class AppState extends ChangeNotifier {
+   /// Whether [undoLastCheckIn] would remove a record.
+   bool get canUndo => _repository.all().isNotEmpty;
+ 
++  /// The tag the history list is filtered by; [kAllTag] shows everything.
++  String get filterTag => _filterTag;
++
++  /// The records that match the current history filter.
++  List<CheckIn> get visibleCheckIns {
++    final tag = _filterTag == kAllTag ? null : _filterTag;
++    return AttendanceStats(checkIns).filter(tag: tag);
++  }
++
++  /// Sets the history filter to [tag] (one of [kTags], or [kAllTag]).
++  void setFilterTag(String tag) {
++    if (_filterTag == tag) {
++      return;
++    }
++    _filterTag = tag;
++    notifyListeners();
++  }
++
+   /// Logs a new check-in for today with a generated id.
+   void logCheckIn({required String className, required String tag}) {
+     final now = DateTime.now();
+diff --git a/lib/src/tag_catalog.dart b/lib/src/tag_catalog.dart
+new file mode 100644
+index 0000000..5a6081c
+--- /dev/null
++++ b/lib/src/tag_catalog.dart
+@@ -0,0 +1,5 @@
++/// The tag palette shared by the check-in form and the history filter.
++const List<String> kTags = ['cardio', 'strength', 'mobility'];
++
++/// The filter value that shows every record.
++const String kAllTag = 'all';
+diff --git a/lib/src/ui/home_screen.dart b/lib/src/ui/home_screen.dart
+index 8e7a0f5..46fd050 100644
+--- a/lib/src/ui/home_screen.dart
++++ b/lib/src/ui/home_screen.dart
+@@ -1,7 +1,8 @@
+-﻿import 'package:flutter/material.dart';
++import 'package:flutter/material.dart';
+ 
+ import '../models/check_in.dart';
+ import '../state/app_state.dart';
++import '../tag_catalog.dart';
+ 
+ /// Two-tab shell: check-in form and history list.
+ class HomeScreen extends StatefulWidget {
+@@ -24,8 +25,8 @@ class _HomeScreenState extends State<HomeScreen> {
+         return Scaffold(
+           appBar: AppBar(title: const Text('GymFlow')),
+           body: _tab == 0
+-              ? _CheckInTab(state: widget.state)
+-              : _HistoryTab(checkIns: widget.state.checkIns),
++              ? CheckInTab(state: widget.state)
++              : HistoryTab(state: widget.state),
+           bottomNavigationBar: NavigationBar(
+             selectedIndex: _tab,
+             onDestinationSelected: (index) => setState(() => _tab = index),
+@@ -40,18 +41,19 @@ class _HomeScreenState extends State<HomeScreen> {
+   }
+ }
+ 
+-class _CheckInTab extends StatefulWidget {
+-  const _CheckInTab({required this.state});
++/// The check-in form: class name field, tag chips, log and undo buttons.
++class CheckInTab extends StatefulWidget {
++  const CheckInTab({super.key, required this.state});
+ 
+   final AppState state;
+ 
+   @override
+-  State<_CheckInTab> createState() => _CheckInTabState();
++  State<CheckInTab> createState() => _CheckInTabState();
+ }
+ 
+-class _CheckInTabState extends State<_CheckInTab> {
++class _CheckInTabState extends State<CheckInTab> {
+   final _classController = TextEditingController();
+-  String _tag = 'cardio';
++  String _tag = kTags.first;
+ 
+   @override
+   void dispose() {
+@@ -87,16 +89,10 @@ class _CheckInTabState extends State<_CheckInTab> {
+             onSubmitted: (_) => _submit(),
+           ),
+           const SizedBox(height: 12),
+-          Wrap(
+-            spacing: 8,
+-            children: [
+-              for (final tag in const ['cardio', 'strength', 'mobility'])
+-                ChoiceChip(
+-                  label: Text(tag),
+-                  selected: _tag == tag,
+-                  onSelected: (_) => setState(() => _tag = tag),
+-                ),
+-            ],
++          TagChips(
++            tags: kTags,
++            selected: _tag,
++            onSelected: (tag) => setState(() => _tag = tag),
+           ),
+           const SizedBox(height: 16),
+           Row(
+@@ -115,38 +111,52 @@ class _CheckInTabState extends State<_CheckInTab> {
+   }
+ }
+ 
+-class _HistoryTab extends StatefulWidget {
+-  const _HistoryTab({required this.checkIns});
++/// A row of [ChoiceChip]s over [tags], with [selected] highlighted.
++class TagChips extends StatelessWidget {
++  const TagChips({
++    super.key,
++    required this.tags,
++    required this.selected,
++    required this.onSelected,
++  });
+ 
+-  final List<CheckIn> checkIns;
++  final List<String> tags;
++  final String selected;
++  final ValueChanged<String> onSelected;
+ 
+   @override
+-  State<_HistoryTab> createState() => _HistoryTabState();
++  Widget build(BuildContext context) {
++    return Wrap(
++      spacing: 8,
++      children: [
++        for (final tag in tags)
++          ChoiceChip(
++            label: Text(tag),
++            selected: selected == tag,
++            onSelected: (_) => onSelected(tag),
++          ),
++      ],
++    );
++  }
+ }
+ 
+-class _HistoryTabState extends State<_HistoryTab> {
+-  static const _tags = ['all', 'cardio', 'strength', 'mobility'];
+-  String _selectedTag = 'all';
++/// The history tab: a filter chip row over the records the state exposes.
++class HistoryTab extends StatelessWidget {
++  const HistoryTab({super.key, required this.state});
++
++  final AppState state;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final visible = _selectedTag == 'all'
+-        ? widget.checkIns
+-        : widget.checkIns.where((item) => item.tag == _selectedTag).toList();
++    final visible = state.visibleCheckIns;
+     return Column(
+       children: [
+         Padding(
+           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+-          child: Wrap(
+-            spacing: 8,
+-            children: [
+-              for (final tag in _tags)
+-                ChoiceChip(
+-                  label: Text(tag),
+-                  selected: _selectedTag == tag,
+-                  onSelected: (_) => setState(() => _selectedTag = tag),
+-                ),
+-            ],
++          child: TagChips(
++            tags: const [kAllTag, ...kTags],
++            selected: state.filterTag,
++            onSelected: state.setFilterTag,
+           ),
+         ),
+         Expanded(
+@@ -155,16 +165,29 @@ class _HistoryTabState extends State<_HistoryTab> {
+               : ListView.separated(
+                   itemCount: visible.length,
+                   separatorBuilder: (context, index) => const Divider(height: 1),
+-                  itemBuilder: (context, index) {
+-                    final item = visible[index];
+-                    return ListTile(
+-                      title: Text(item.className),
+-                      subtitle: Text('${item.tag} 路 ${item.date.year}-${item.date.month.toString().padLeft(2, '0')}-${item.date.day.toString().padLeft(2, '0')}'),
+-                    );
+-                  },
++                  itemBuilder: (context, index) => CheckInTile(checkIn: visible[index]),
+                 ),
+         ),
+       ],
+     );
+   }
+ }
++
++/// One row of the history list.
++class CheckInTile extends StatelessWidget {
++  const CheckInTile({super.key, required this.checkIn});
++
++  final CheckIn checkIn;
++
++  @override
++  Widget build(BuildContext context) {
++    final date = checkIn.date;
++    final label = '${checkIn.tag} · ${date.year}-'
++        '${date.month.toString().padLeft(2, '0')}-'
++        '${date.day.toString().padLeft(2, '0')}';
++    return ListTile(
++      title: Text(checkIn.className),
++      subtitle: Text(label),
++    );
++  }
++}
